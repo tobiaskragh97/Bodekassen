@@ -1,0 +1,714 @@
+"""
+Premier League Bødekasse — Agentisk version
+============================================
+Kør: py bodekasse.py
+GitHub Actions kører dette automatisk mandag og torsdag.
+"""
+
+import requests
+import time
+import json
+import os
+from openpyxl import load_workbook, Workbook
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from pathlib import Path
+from datetime import date
+
+# ── SETTINGS ────────────────────────────────────────────────────────────────
+# Nøgler hentes fra environment variables (GitHub Secrets) eller direkte
+API_KEY           = os.environ.get("FOOTBALL_DATA_KEY", "5946d6051af94e72bf32c86216ec165a")
+API_FOOTBALL_KEY  = os.environ.get("API_FOOTBALL_KEY",  "fbab7915f124998a5deef9aaa9a5049b")
+ANTHROPIC_KEY     = os.environ.get("ANTHROPIC_KEY",     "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")
+GITHUB_TOKEN      = os.environ.get("GITHUB_TOKEN",      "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")
+EMAIL_AFSENDER    = os.environ.get("EMAIL_AFSENDER",    "tobiaskragh97@gmail.com")
+EMAIL_MODTAGER    = os.environ.get("EMAIL_MODTAGER",    "tobiaskragh97@gmail.com")
+EMAIL_ADGANGSKODE = os.environ.get("EMAIL_PASSWORD",    "bewv cmwx twhp aavx")
+
+SEASON      = 2026
+OUTPUT_FILE = "bodekasse.xlsx"
+CASHFLOW_FILE = "Cashflow.xlsx"
+GITHUB_REPO   = "tobiaskragh97/Bodekassen"
+GITHUB_BRANCH = "main"
+
+TEAMS_CONFIG = {
+    "efterår": {
+        "Arsenal FC":                   {"ejer": "Frande",  "ranking": "Top-10"},
+        "Manchester City FC":           {"ejer": "Ole",     "ranking": "Top-10"},
+        "Manchester United FC":         {"ejer": "Gulle",   "ranking": "Top-10"},
+        "Aston Villa FC":               {"ejer": "Kragh",   "ranking": "Top-10"},
+        "Liverpool FC":                 {"ejer": "Linde",   "ranking": "Top-10"},
+        "AFC Bournemouth":              {"ejer": "Flø",     "ranking": "Top-10"},
+        "Brighton & Hove Albion FC":    {"ejer": "Iver",    "ranking": "Top-10"},
+        "Brentford FC":                 {"ejer": "Rob",     "ranking": "Top-10"},
+        "Chelsea FC":                   {"ejer": "Strøm",   "ranking": "Top-10"},
+        "Fulham FC":                    {"ejer": "Flø",     "ranking": "Bund-10"},
+        "Newcastle United FC":          {"ejer": "Linde",   "ranking": "Bund-10"},
+        "Everton FC":                   {"ejer": "Frande",  "ranking": "Bund-10"},
+        "Leeds United FC":              {"ejer": "Gulle",   "ranking": "Bund-10"},
+        "Crystal Palace FC":            {"ejer": "Rob",     "ranking": "Bund-10"},
+        "Nottingham Forest FC":         {"ejer": "Kragh",   "ranking": "Bund-10"},
+        "Tottenham Hotspur FC":         {"ejer": "Strøm",   "ranking": "Bund-10"},
+        "Coventry City FC":             {"ejer": "Iver",    "ranking": "Bund-10"},
+        "Ipswich Town FC":              {"ejer": "Ole",     "ranking": "Bund-10"},
+    },
+    "forår": {
+        "Crystal Palace FC":            {"ejer": "Flø",     "ranking": "Top-10"},
+        "Liverpool FC":                 {"ejer": "Iver",    "ranking": "Top-10"},
+        "Chelsea FC":                   {"ejer": "Gulle",   "ranking": "Top-10"},
+        "Arsenal FC":                   {"ejer": "Linde",   "ranking": "Top-10"},
+        "Brighton & Hove Albion FC":    {"ejer": "Rob",     "ranking": "Top-10"},
+        "Manchester United FC":         {"ejer": "Strøm",   "ranking": "Top-10"},
+        "Manchester City FC":           {"ejer": "Kragh",   "ranking": "Top-10"},
+        "Aston Villa FC":               {"ejer": "Ole",     "ranking": "Top-10"},
+        "Sunderland AFC":               {"ejer": "Frande",  "ranking": "Top-10"},
+        "Brentford FC":                 {"ejer": "Flø",     "ranking": "Bund-10"},
+        "Newcastle United FC":          {"ejer": "Iver",    "ranking": "Bund-10"},
+        "Nottingham Forest FC":         {"ejer": "Gulle",   "ranking": "Bund-10"},
+        "Burnley FC":                   {"ejer": "Linde",   "ranking": "Bund-10"},
+        "Tottenham Hotspur FC":         {"ejer": "Rob",     "ranking": "Bund-10"},
+        "Wolverhampton Wanderers FC":   {"ejer": "Strøm",   "ranking": "Bund-10"},
+        "Fulham FC":                    {"ejer": "Kragh",   "ranking": "Bund-10"},
+        "Leeds United FC":              {"ejer": "Ole",     "ranking": "Bund-10"},
+        "AFC Bournemouth":              {"ejer": "Frande",  "ranking": "Bund-10"},
+    },
+}
+
+# Bøderegler
+FINE_0_1_PTS    = 100
+FINE_2_3_PTS    = 50
+FINE_4_PTS      = 0
+FINE_RED_CARD   = 25
+FINE_MISSED_PEN = 25
+FINE_BIG_LOSS   = 25
+FINE_FIXED      = 25
+
+# ── SÆSON-LOGIK ─────────────────────────────────────────────────────────────
+
+EFTERAAR_ROUNDS = range(1, 20)
+FORAAR_ROUNDS   = range(20, 39)
+
+def get_halvdel(matchday):
+    return "efterår" if matchday in EFTERAAR_ROUNDS else "forår"
+
+def get_season_label(matchday):
+    return f"Efterår {SEASON}" if matchday in EFTERAAR_ROUNDS else f"Forår {SEASON + 1}"
+
+def get_active_teams(matchday):
+    halvdel = get_halvdel(matchday)
+    teams = TEAMS_CONFIG.get(halvdel, {})
+    if not teams:
+        raise ValueError(f"Ingen hold konfigureret for '{halvdel}'.")
+    return teams
+
+# ── FOOTBALL-DATA.ORG API ────────────────────────────────────────────────────
+
+FD_BASE    = "https://api.football-data.org/v4"
+FD_HEADERS = {"X-Auth-Token": API_KEY}
+
+def fd_get(endpoint, params=None):
+    r = requests.get(f"{FD_BASE}{endpoint}", headers=FD_HEADERS, params=params, timeout=10)
+    r.raise_for_status()
+    return r.json()
+
+def fetch_matches(matchday):
+    data = fd_get("/competitions/PL/matches", {"matchday": matchday, "season": SEASON})
+    return data.get("matches", [])
+
+def fetch_standings():
+    """Henter aktuel PL-stilling."""
+    data = fd_get("/competitions/PL/standings", {"season": SEASON})
+    table = data.get("standings", [{}])[0].get("table", [])
+    return [{"position": t["position"], "team": t["team"]["name"]} for t in table]
+
+def fetch_all_team_names():
+    data = fd_get("/competitions/PL/teams", {"season": SEASON})
+    return sorted(t["name"] for t in data.get("teams", []))
+
+# ── API-FOOTBALL (bookings + events) ────────────────────────────────────────
+
+AF_BASE    = "https://v3.football.api-sports.io"
+AF_HEADERS = {"x-apisports-key": API_FOOTBALL_KEY}
+
+# Hardkodet mapping fra football-data.org navne til API-Football hold-IDs for PL 2026/27
+# Disse hentes dynamisk første gang via fetch_af_team_id()
+AF_TEAM_ID_CACHE = {}
+
+def af_get(endpoint, params=None):
+    time.sleep(1)  # API-Football rate limit
+    r = requests.get(f"{AF_BASE}/{endpoint}", headers=AF_HEADERS, params=params, timeout=10)
+    r.raise_for_status()
+    return r.json()
+
+def fetch_af_fixtures(matchday):
+    """Henter kampe fra API-Football for den givne runde."""
+    # API-Football bruger league ID 39 for Premier League
+    data = af_get("fixtures", {"league": 39, "season": SEASON, "round": f"Regular Season - {matchday}"})
+    return data.get("response", [])
+
+def fetch_af_events(fixture_id):
+    """Henter events (røde kort, straffe) for en kamp fra API-Football."""
+    time.sleep(1)
+    data = af_get("fixtures/events", {"fixture": fixture_id})
+    return data.get("response", [])
+
+def get_bookings_from_af(team_name, matchday):
+    """Henter røde kort og brændte straffe for et hold i en runde via API-Football."""
+    red_cards = 0
+    missed_pens = 0
+
+    try:
+        fixtures = fetch_af_fixtures(matchday)
+        for fixture in fixtures:
+            home = fixture.get("teams", {}).get("home", {}).get("name", "")
+            away = fixture.get("teams", {}).get("away", {}).get("name", "")
+
+            # Simpel fuzzy match på holdnavn
+            team_short = team_name.replace(" FC", "").replace(" AFC", "").lower()
+            if team_short not in home.lower() and team_short not in away.lower():
+                continue
+
+            fixture_id = fixture["fixture"]["id"]
+            events = fetch_af_events(fixture_id)
+
+            for event in events:
+                event_team = event.get("team", {}).get("name", "")
+                if team_short not in event_team.lower():
+                    continue
+
+                event_type   = event.get("type", "")
+                event_detail = event.get("detail", "")
+
+                if event_type == "Card" and event_detail == "Red Card":
+                    red_cards += 1
+                elif event_type == "subst":
+                    pass  # ikke relevant
+                elif event_detail in ("Missed Penalty", "Penalty missed"):
+                    missed_pens += 1
+
+    except Exception as e:
+        print(f"    API-Football fejl for {team_name}: {e}")
+
+    return red_cards, missed_pens
+
+# ── BEREGNING ────────────────────────────────────────────────────────────────
+
+def points_fine(pts):
+    if pts <= 1:   return FINE_0_1_PTS
+    elif pts <= 3: return FINE_2_3_PTS
+    return FINE_4_PTS
+
+def process_team(team_name, matches, matchday):
+    team_matches = [m for m in matches
+                    if m["homeTeam"]["name"] == team_name
+                    or m["awayTeam"]["name"] == team_name]
+
+    if not team_matches:
+        print(f"  ADVARSEL: Ingen kampe fundet for '{team_name}'.")
+
+    total_pts = 0
+    big_losses = 0
+    goals_for = 0
+    goals_against = 0
+
+    for m in team_matches:
+        is_home   = m["homeTeam"]["name"] == team_name
+        ft        = m["score"]["fullTime"]
+        my_goals  = ft["home"] if is_home else ft["away"]
+        opp_goals = ft["away"] if is_home else ft["home"]
+
+        if my_goals is None:
+            continue
+
+        if opp_goals is not None:
+            if my_goals > opp_goals:
+                total_pts += 3
+            elif my_goals == opp_goals:
+                total_pts += 1
+
+        goals_for     += my_goals
+        goals_against += (opp_goals or 0)
+
+        if opp_goals is not None and (opp_goals - my_goals) >= 5:
+            big_losses += 1
+
+    # Hent røde kort og brændte straffe fra API-Football
+    print(f"    Henter events for {team_name} fra API-Football...")
+    red_cards, missed_pens = get_bookings_from_af(team_name, matchday)
+
+    return {
+        "point":           total_pts,
+        "rødt_kort":       red_cards,
+        "brændt_straffe":  missed_pens,
+        "5_måls_nederlag": big_losses,
+        "mål_for":         goals_for,
+        "mål_imod":        goals_against,
+    }
+
+# ── CLAUDE AGENT ─────────────────────────────────────────────────────────────
+
+def ask_claude(prompt, context=""):
+    """Kalder Claude API og returnerer svaret som tekst."""
+    headers = {
+        "x-api-key": ANTHROPIC_KEY,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    payload = {
+        "model": "claude-sonnet-4-6",
+        "max_tokens": 1000,
+        "messages": [{"role": "user", "content": f"{context}\n\n{prompt}".strip()}],
+    }
+    r = requests.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload, timeout=30)
+    r.raise_for_status()
+    return r.json()["content"][0]["text"]
+
+def generate_mail_summary(runder_info, standings_context=""):
+    """Claude genererer en naturlig mail-opsummering."""
+    prompt = f"""Du er assistent for en Premier League bødekasse blandt venner.
+Skriv en kort, venlig og lidt humoristisk opsummering af denne uges runder på dansk.
+Fremhæv hvem der betalte mest og om der var særlige hændelser (røde kort, store tab osv.).
+
+Rundedata:
+{json.dumps(runder_info, ensure_ascii=False, indent=2)}
+
+Skriv KUN HTML til en email body (ingen html/body tags) — max 150 ord. Vær konkret og personlig."""
+    try:
+        return ask_claude(prompt)
+    except Exception as e:
+        print(f"  Claude mail-summary fejl: {e}")
+        return ""
+
+def generate_predictions(matchday, matches, teams_config, standings):
+    """Claude genererer predictions og optakt til næste runde."""
+    næste_runde = matchday + 1
+    halvdel = get_halvdel(næste_runde)
+    mine_hold = list(teams_config.get(halvdel, {}).keys())
+
+    kampe_info = []
+    for m in matches:
+        home = m["homeTeam"]["name"]
+        away = m["awayTeam"]["name"]
+        kampe_info.append(f"{home} vs {away}")
+
+    prompt = f"""Du er ekspert i Premier League og kender til bødekassen.
+Lav en kort og engagerende kampoptakt til runde {næste_runde} på dansk.
+
+Vores hold i denne halvdel: {', '.join(mine_hold)}
+Kommende kampe: {', '.join(kampe_info[:10])}
+Aktuel stilling (top 5): {json.dumps(standings[:5], ensure_ascii=False)}
+
+Inkluder:
+1. Hvilke af vores hold er i størst risiko for stor bøde (0-1 point)?
+2. Hold øje med (formsvage hold, svære modstandere)
+3. En kort prediction på hvem der betaler mest denne runde
+
+Skriv i HTML format (ingen html/body tags), max 200 ord. Vær konkret og underholdende."""
+    try:
+        return ask_claude(prompt)
+    except Exception as e:
+        print(f"  Claude predictions fejl: {e}")
+        return "<p>Predictions ikke tilgængelige denne runde.</p>"
+
+def check_and_update_foraar_teams(last_completed_round):
+    """
+    Agentisk: Når runde 19 er færdig, henter Claude stillingen og
+    foreslår forårsholdene baseret på top/bund-10.
+    """
+    if last_completed_round != 19:
+        return
+
+    print("\n  🤖 Agent: Runde 19 færdig — opdaterer forårshold...")
+    standings = fetch_standings()
+
+    top10_teams  = [t["team"] for t in standings[:10]]
+    bund10_teams = [t["team"] for t in standings[10:]]
+
+    prompt = f"""Bødekassens hold skal opdateres til foråret (runde 20-38).
+Baseret på den aktuelle PL-stilling skal hvert hold i efterårskonfigurationen 
+tildeles et nyt hold — enten fra top-10 eller bund-10.
+
+Nuværende efterårs-ejere og hold:
+{json.dumps(TEAMS_CONFIG['efterår'], ensure_ascii=False, indent=2)}
+
+Aktuel top-10: {top10_teams}
+Aktuel bund-10: {bund10_teams}
+
+Returner KUN en JSON-struktur i samme format som TEAMS_CONFIG['efterår'],
+hvor hver ejer har fået tildelt et nyt hold fra enten top-10 eller bund-10.
+Fordel holdene jævnt — 9 ejere, 9 top-10 hold og 9 bund-10 hold.
+Returner kun JSON, ingen forklaring."""
+
+    try:
+        response = ask_claude(prompt)
+        # Rens JSON fra Claude's svar
+        clean = response.strip()
+        if "```" in clean:
+            clean = clean.split("```")[1].replace("json", "").strip()
+        new_config = json.loads(clean)
+        TEAMS_CONFIG["forår"] = new_config
+        print("  🤖 Agent: Forårshold opdateret automatisk ✓")
+        print(f"  Nye hold: {list(new_config.keys())}")
+    except Exception as e:
+        print(f"  🤖 Agent: Kunne ikke opdatere forårshold automatisk: {e}")
+        print("  Manuel opdatering af TEAMS_CONFIG['forår'] påkrævet.")
+
+# ── EXCEL ────────────────────────────────────────────────────────────────────
+
+COLS = ["Navn", "Sæson", "Top-10", "Bund-10", "Spillerunde",
+        "Point", "Rødt kort", "Brændt straffe", "5-måls nederlag",
+        "Mål for", "Mål imod",
+        "Gebyr", "Point bøde", "Rødt kort bøde", "Straffe brændt bøde", "Nederlag 5-mål bøde",
+        "Andre bøder", "Total"]
+COL_WIDTHS = [12, 14, 22, 22, 12, 7, 11, 16, 16, 9, 10, 8, 10, 14, 18, 18, 12, 10]
+HEADER_FILL  = PatternFill("solid", fgColor="1F3864")
+HEADER_FONT  = Font(bold=True, color="FFFFFF", name="Arial", size=10)
+DATA_FONT    = Font(name="Arial", size=10)
+ALT_FILL     = PatternFill("solid", fgColor="EBF0F8")
+BORDER_STYLE = Border(bottom=Side(style="thin", color="D0D0D0"), right=Side(style="thin", color="D0D0D0"))
+
+def write_excel(rows, path):
+    if Path(path).exists():
+        wb = load_workbook(path)
+        ws = wb.active
+    else:
+        wb = Workbook(); ws = wb.active; ws.title = "Bødekasse"
+        for col, (name, width) in enumerate(zip(COLS, COL_WIDTHS), 1):
+            c = ws.cell(row=1, column=col, value=name)
+            c.font = HEADER_FONT; c.fill = HEADER_FILL
+            c.alignment = Alignment(horizontal="center")
+            ws.column_dimensions[c.column_letter].width = width
+        ws.freeze_panes = "A2"
+
+    next_row = ws.max_row + 1
+    for i, row in enumerate(rows):
+        fill = ALT_FILL if (next_row + i) % 2 == 0 else None
+        for col, val in enumerate(row, 1):
+            c = ws.cell(row=next_row + i, column=col, value=val)
+            c.font = DATA_FONT; c.border = BORDER_STYLE
+            c.alignment = Alignment(horizontal="center" if col > 1 else "left")
+            if fill: c.fill = fill
+
+    total_col = len(COLS)
+    for row in ws.iter_rows(min_row=2, max_row=ws.max_row, min_col=total_col, max_col=total_col):
+        for c in row:
+            if isinstance(c.value, (int, float)) and c.value > 0:
+                c.font = Font(name="Arial", size=10, bold=True, color="C00000")
+    wb.save(path)
+
+# ── GITHUB ────────────────────────────────────────────────────────────────────
+
+def upload_to_github(filepath, filename):
+    import base64
+    with open(filepath, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode()
+    headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{filename}"
+    r = requests.get(url, headers=headers)
+    sha = r.json().get("sha") if r.status_code == 200 else None
+    payload = {"message": f"Opdater {filename}", "content": b64, "branch": GITHUB_BRANCH}
+    if sha: payload["sha"] = sha
+    r = requests.put(url, headers=headers, json=payload)
+    print(f"  GitHub: {filename} {'uploadet ✓' if r.status_code in (200,201) else f'fejl ({r.status_code})'}")
+
+def upload_predictions_to_github(html_content):
+    """Uploader predictions som en separat HTML-fil."""
+    import base64
+    # Wrap i komplet HTML side
+    full_html = f"""<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kampoptakt — Bødekassen</title>
+<style>
+  body {{ font-family: Arial, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; color: #222; }}
+  h2 {{ color: #1F3864; }}
+  .updated {{ color: #888; font-size: 12px; margin-bottom: 20px; }}
+  a {{ color: #1F3864; }}
+</style>
+</head>
+<body>
+<h2>⚽ Kampoptakt & Predictions</h2>
+<p class="updated">Sidst opdateret: {date.today().strftime('%d/%m/%Y')}</p>
+{html_content}
+<p><a href="index.html">← Tilbage til oversigt</a></p>
+</body>
+</html>"""
+
+    b64 = base64.b64encode(full_html.encode()).decode()
+    headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/predictions.html"
+    r = requests.get(url, headers=headers)
+    sha = r.json().get("sha") if r.status_code == 200 else None
+    payload = {"message": "Opdater predictions", "content": b64, "branch": GITHUB_BRANCH}
+    if sha: payload["sha"] = sha
+    r = requests.put(url, headers=headers, json=payload)
+    print(f"  GitHub: predictions.html {'uploadet ✓' if r.status_code in (200,201) else f'fejl ({r.status_code})'}")
+
+# ── CASHFLOW ─────────────────────────────────────────────────────────────────
+
+def get_sæson_nummer(season_label):
+    order = ["Efterår 2022","Forår 2023","Efterår 2023","Forår 2024",
+             "Efterår 2024","Forår 2025","Efterår 2025","Forår 2026",
+             "Efterår 2026","Forår 2027","Efterår 2027","Forår 2028"]
+    return order.index(season_label) + 1 if season_label in order else 99
+
+def download_cashflow():
+    import base64
+    headers = {"Authorization": f"token {GITHUB_TOKEN}"}
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{CASHFLOW_FILE}"
+    r = requests.get(url, headers=headers)
+    if r.status_code != 200:
+        print(f"  Advarsel: kunne ikke hente {CASHFLOW_FILE} ({r.status_code})")
+        return
+    with open(CASHFLOW_FILE, "wb") as f:
+        f.write(base64.b64decode(r.json()["content"]))
+
+def cashflow_has_round(matchday, season_label):
+    if not Path(CASHFLOW_FILE).exists(): return False
+    wb = load_workbook(CASHFLOW_FILE, read_only=True); ws = wb.active
+    sæson_nr = get_sæson_nummer(season_label)
+    for row in ws.iter_rows(min_row=2, values_only=True):
+        if row[1] and f"Runde {matchday}" in str(row[1]) and row[4] == sæson_nr:
+            wb.close(); return True
+    wb.close(); return False
+
+def update_cashflow(matchday, season_label, total_beløb):
+    if not Path(CASHFLOW_FILE).exists():
+        print(f"  Advarsel: {CASHFLOW_FILE} ikke fundet."); return
+    if cashflow_has_round(matchday, season_label):
+        print(f"  Cashflow: Runde {matchday} allerede registreret."); return
+    wb = load_workbook(CASHFLOW_FILE); ws = wb.active
+    next_row = ws.max_row + 1
+    dato_celle = ws.cell(row=next_row, column=1, value=date.today())
+    dato_celle.number_format = "M/D/YYYY"
+    ws.cell(row=next_row, column=2, value=f"Indtægt: Runde {matchday}")
+    ws.cell(row=next_row, column=3, value="PL Bødekasse")
+    beløb_celle = ws.cell(row=next_row, column=4, value=float(total_beløb))
+    for r in ws.iter_rows(min_row=2, max_row=ws.max_row-1, min_col=4, max_col=4):
+        for c in r:
+            if c.number_format and "kr" in str(c.number_format):
+                beløb_celle.number_format = c.number_format; break
+    ws.cell(row=next_row, column=5, value=get_sæson_nummer(season_label))
+    wb.save(CASHFLOW_FILE)
+    print(f"  Cashflow: Runde {matchday} tilføjet ({total_beløb:.0f} kr.) ✓")
+
+# ── EMAIL ─────────────────────────────────────────────────────────────────────
+
+def send_mail(runder_info, claude_summary=""):
+    import smtplib
+    from email.mime.text import MIMEText
+    from email.mime.multipart import MIMEMultipart
+
+    antal = len(runder_info)
+    emne = f"⚽ Bødekassen — {antal} ny{'e' if antal > 1 else ''} runde{'r' if antal > 1 else ''} hentet"
+
+    tabel_linjer = []
+    for info in runder_info:
+        tabel_linjer.append(f"<h3>{info['label']} — {info['total']} kr. samlet</h3>")
+        tabel_linjer.append("<table style='border-collapse:collapse;font-family:Arial;font-size:14px;'>")
+        tabel_linjer.append("<tr style='background:#1F3864;color:white;'>"
+                            "<th style='padding:8px 14px;text-align:left;'>Navn</th>"
+                            "<th style='padding:8px 14px;text-align:right;'>Bøde</th></tr>")
+        for i, (navn, bøde) in enumerate(info["rækker"]):
+            bg = "#EBF0F8" if i % 2 == 0 else "white"
+            tabel_linjer.append(f"<tr style='background:{bg};'>"
+                                f"<td style='padding:7px 14px;'><strong>{navn}</strong></td>"
+                                f"<td style='padding:7px 14px;text-align:right;color:#C00000;'><strong>{bøde} kr.</strong></td></tr>")
+        tabel_linjer.append("</table><br>")
+
+    html = f"""
+    <html><body style='font-family:Arial;color:#222;max-width:600px;'>
+    <div style='background:#1F3864;padding:16px 24px;border-radius:8px;margin-bottom:20px;'>
+      <h2 style='color:white;margin:0;'>⚽ Premier League Bødekassen</h2>
+    </div>
+    {claude_summary}
+    {"".join(tabel_linjer)}
+    <p style='color:#888;font-size:12px;'>
+      <a href='https://tobiaskragh97.github.io/Bodekassen' style='color:#1F3864;'>
+        Se fuld oversigt →
+      </a> &nbsp;|&nbsp;
+      <a href='https://tobiaskragh97.github.io/Bodekassen/predictions.html' style='color:#1F3864;'>
+        Kampoptakt næste runde →
+      </a>
+    </p>
+    </body></html>"""
+
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = emne
+    msg["From"]    = EMAIL_AFSENDER
+    msg["To"]      = EMAIL_MODTAGER
+    msg.attach(MIMEText(html, "html"))
+
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+            server.login(EMAIL_AFSENDER, EMAIL_ADGANGSKODE)
+            server.sendmail(EMAIL_AFSENDER, EMAIL_MODTAGER, msg.as_string())
+        print(f"  Mail sendt til {EMAIL_MODTAGER} ✓")
+    except Exception as e:
+        print(f"  Mail fejlede: {e}")
+
+# ── MAIN ─────────────────────────────────────────────────────────────────────
+
+def get_processed_rounds(path):
+    if not Path(path).exists(): return set()
+    wb = load_workbook(path, read_only=True); ws = wb.active
+    rounds = set()
+    aktuelle_labels = {f"Efterår {SEASON}", f"Forår {SEASON + 1}"}
+    for row in ws.iter_rows(min_row=2, values_only=True):
+        if row[1] in aktuelle_labels and row[4]:
+            try: rounds.add(int(str(row[4]).replace("Runde ", "")))
+            except ValueError: pass
+    wb.close()
+    return rounds
+
+def round_is_complete(matchday):
+    matches = fetch_matches(matchday)
+    if not matches: return False
+    return all(m["status"] == "FINISHED" for m in matches)
+
+def process_matchday(matchday):
+    from collections import defaultdict
+    my_teams   = get_active_teams(matchday)
+    season_lbl = get_season_label(matchday)
+    matches    = fetch_matches(matchday)
+
+    print(f"  Behandler {len(my_teams)} hold...")
+    team_results = {}
+    for team_name, meta in my_teams.items():
+        result = process_team(team_name, matches, matchday)
+        result["ejer"]    = meta["ejer"]
+        result["ranking"] = meta["ranking"]
+        team_results[team_name] = result
+
+    ejer_data = defaultdict(lambda: {
+        "hold": [], "ranking": [], "point": 0,
+        "rødt_kort": 0, "brændt_straffe": 0, "5_måls_nederlag": 0,
+        "mål_for": 0, "mål_imod": 0,
+    })
+    for team_name, r in team_results.items():
+        e = r["ejer"]
+        ejer_data[e]["hold"].append(team_name)
+        ejer_data[e]["ranking"].append(r["ranking"])
+        for key in ["point","rødt_kort","brændt_straffe","5_måls_nederlag","mål_for","mål_imod"]:
+            ejer_data[e][key] += r[key]
+
+    rows = []
+    for ejer, d in sorted(ejer_data.items()):
+        top10  = " / ".join(t for t, rk in zip(d["hold"], d["ranking"]) if rk == "Top-10")
+        bund10 = " / ".join(t for t, rk in zip(d["hold"], d["ranking"]) if rk == "Bund-10")
+        gebyr  = FINE_FIXED
+        pt_fine = points_fine(d["point"])
+        rc_fine = d["rødt_kort"]       * FINE_RED_CARD
+        mp_fine = d["brændt_straffe"]  * FINE_MISSED_PEN
+        bl_fine = d["5_måls_nederlag"] * FINE_BIG_LOSS
+        andre   = 0
+        total   = gebyr + pt_fine + rc_fine + mp_fine + bl_fine
+        rows.append([ejer, season_lbl, top10, bund10, f"Runde {matchday}",
+                     d["point"], d["rødt_kort"], d["brændt_straffe"], d["5_måls_nederlag"],
+                     d["mål_for"], d["mål_imod"],
+                     gebyr, pt_fine, rc_fine, mp_fine, bl_fine, andre, total])
+        print(f"    {ejer}: {d['point']} point → {total} kr.")
+
+    runde_total = sum(r[17] for r in rows)
+    write_excel(rows, OUTPUT_FILE)
+    print(f"  Runde {matchday} gemt ({runde_total} kr. samlet).")
+    update_cashflow(matchday, season_lbl, runde_total)
+
+    mail_rækker = sorted([(r[0], r[17]) for r in rows], key=lambda x: x[1], reverse=True)
+    return {
+        "label": f"{season_lbl} — Runde {matchday}",
+        "total": runde_total,
+        "rækker": mail_rækker,
+        "matchday": matchday,
+        "matches": matches,
+    }
+
+def main():
+    import sys
+
+    if "--holdnavne" in sys.argv:
+        print("Henter holdnavne...\n")
+        for n in fetch_all_team_names():
+            print(f"  {n}")
+        return
+
+    print(f"Bødekassen — sæson {SEASON}/{SEASON+1}")
+    print("Henter Cashflow fra GitHub...")
+    download_cashflow()
+
+    done = get_processed_rounds(OUTPUT_FILE)
+    new_rounds = [r for r in range(1, 39) if r not in done]
+
+    if not new_rounds:
+        print("Ingen nye runder at hente — alt er opdateret.")
+        # Generer predictions selv når der ikke er nye runder
+        current_matchday = max(done) if done else 1
+        print(f"\n🤖 Agent: Genererer predictions for runde {current_matchday + 1}...")
+        try:
+            next_matches = fetch_matches(current_matchday + 1)
+            standings = fetch_standings()
+            predictions_html = generate_predictions(current_matchday, next_matches, TEAMS_CONFIG, standings)
+            upload_predictions_to_github(predictions_html)
+        except Exception as e:
+            print(f"  Predictions fejl: {e}")
+        return
+
+    processed = 0
+    runder_info = []
+    last_completed = None
+
+    for matchday in new_rounds:
+        halvdel = get_halvdel(matchday)
+        print(f"Runde {matchday} ({halvdel}): tjekker...")
+        if round_is_complete(matchday):
+            print(f"  Alle kampe færdige — henter data...")
+            info = process_matchday(matchday)
+            if info:
+                runder_info.append(info)
+                last_completed = matchday
+            processed += 1
+        else:
+            print(f"  Ikke færdig endnu — springer over.\n")
+
+    if processed == 0:
+        print("\nIngen nye færdige runder fundet.")
+        return
+
+    # Agentisk: opdater forårshold hvis runde 19 netop blev færdig
+    if last_completed:
+        check_and_update_foraar_teams(last_completed)
+
+    print(f"\nFærdig. {processed} ny(e) runde(r) tilføjet.")
+    print("\nUploader til GitHub...")
+    upload_to_github(OUTPUT_FILE, OUTPUT_FILE)
+    upload_to_github(CASHFLOW_FILE, CASHFLOW_FILE)
+
+    # Claude genererer mail-opsummering
+    print("\n🤖 Agent: Genererer mail-opsummering...")
+    runder_til_claude = [
+        {"label": r["label"], "total": r["total"],
+         "rækker": r["rækker"],
+         "røde_kort": sum(1 for m in r.get("matches",[]) for t in [m] if True)}
+        for r in runder_info
+    ]
+    claude_summary = generate_mail_summary(runder_til_claude)
+
+    # Claude genererer predictions for næste runde
+    print("🤖 Agent: Genererer predictions for næste runde...")
+    try:
+        next_matchday = last_completed + 1
+        if next_matchday <= 38:
+            next_matches = fetch_matches(next_matchday)
+            standings = fetch_standings()
+            predictions_html = generate_predictions(last_completed, next_matches, TEAMS_CONFIG, standings)
+            upload_predictions_to_github(predictions_html)
+    except Exception as e:
+        print(f"  Predictions fejl: {e}")
+
+    print("\nSender mail...")
+    send_mail(runder_info, claude_summary)
+    print(f"  Se resultater på: https://tobiaskragh97.github.io/Bodekassen")
+
+if __name__ == "__main__":
+    main()
