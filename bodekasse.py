@@ -16,13 +16,13 @@ from datetime import date
 
 # ── SETTINGS ────────────────────────────────────────────────────────────────
 # Nøgler hentes fra environment variables (GitHub Secrets) eller direkte
-API_KEY           = os.environ.get("FOOTBALL_DATA_KEY", "5946d6051af94e72bf32c86216ec165a")
-API_FOOTBALL_KEY  = os.environ.get("API_FOOTBALL_KEY",  "fbab7915f124998a5deef9aaa9a5049b")
-ANTHROPIC_KEY     = os.environ.get("ANTHROPIC_KEY",     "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")
-GITHUB_TOKEN      = os.environ.get("GITHUB_TOKEN",      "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")
-EMAIL_AFSENDER    = os.environ.get("EMAIL_AFSENDER",    "tobiaskragh97@gmail.com")
-EMAIL_MODTAGER    = os.environ.get("EMAIL_MODTAGER",    "tobiaskragh97@gmail.com")
-EMAIL_ADGANGSKODE = os.environ.get("EMAIL_PASSWORD",    "bewv cmwx twhp aavx")
+API_KEY           = os.environ.get("FOOTBALL_DATA_KEY", "").strip()
+API_FOOTBALL_KEY  = os.environ.get("API_FOOTBALL_KEY", "").strip()
+ANTHROPIC_KEY     = os.environ.get("ANTHROPIC_KEY", "").strip()
+GITHUB_TOKEN      = os.environ.get("BODEKASSEN_GH_TOKEN", "").strip()
+EMAIL_AFSENDER    = os.environ.get("EMAIL_AFSENDER", "").strip()
+EMAIL_MODTAGER    = os.environ.get("EMAIL_MODTAGER", "").strip()
+EMAIL_ADGANGSKODE = os.environ.get("EMAIL_PASSWORD", "").strip()
 
 SEASON      = 2026
 OUTPUT_FILE = "bodekasse.xlsx"
