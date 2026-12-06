@@ -105,10 +105,17 @@ def get_active_teams(matchday):
 FD_BASE    = "https://api.football-data.org/v4"
 FD_HEADERS = {"X-Auth-Token": API_KEY}
 
-def fd_get(endpoint, params=None):
-    r = requests.get(f"{FD_BASE}{endpoint}", headers=FD_HEADERS, params=params, timeout=10)
-    r.raise_for_status()
-    return r.json()
+def fd_get(endpoint, params=None, retries=3):
+    for attempt in range(retries):
+        r = requests.get(f"{FD_BASE}{endpoint}", headers=FD_HEADERS, params=params, timeout=10)
+        if r.status_code == 429:
+            wait = 65  # vent 65 sekunder ved rate limit
+            print(f"  Rate limit nået — venter {wait}s...")
+            time.sleep(wait)
+            continue
+        r.raise_for_status()
+        return r.json()
+    raise Exception(f"API fejl efter {retries} forsøg")
 
 def fetch_matches(matchday):
     data = fd_get("/competitions/PL/matches", {"matchday": matchday, "season": SEASON})
