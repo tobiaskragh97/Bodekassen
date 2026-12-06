@@ -1,0 +1,35 @@
+name: Bødekassen
+
+on:
+  schedule:
+    - cron: '0 7 * * 1'  # Mandag kl. 07:00 UTC (09:00 dansk tid)
+    - cron: '0 7 * * 4'  # Torsdag kl. 07:00 UTC (09:00 dansk tid)
+  workflow_dispatch:      # Kan også køres manuelt fra GitHub
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Kør Bødekassen
+        env:
+          FOOTBALL_DATA_KEY: ${{ secrets.FOOTBALL_DATA_KEY }}
+          API_FOOTBALL_KEY:  ${{ secrets.API_FOOTBALL_KEY }}
+          ANTHROPIC_KEY:     ${{ secrets.ANTHROPIC_KEY }}
+          GITHUB_TOKEN:      ${{ secrets.BODEKASSEN_TOKEN }}
+          EMAIL_AFSENDER:    ${{ secrets.EMAIL_AFSENDER }}
+          EMAIL_MODTAGER:    ${{ secrets.EMAIL_MODTAGER }}
+          EMAIL_PASSWORD:    ${{ secrets.EMAIL_PASSWORD }}
+        run: |
+          # Hent seneste Excel-filer fra GitHub inden kørsel
+          python bodekasse.py
