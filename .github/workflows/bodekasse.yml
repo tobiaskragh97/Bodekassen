@@ -27,6 +27,7 @@ jobs:
           API_FOOTBALL_KEY:  ${{ secrets.API_FOOTBALL_KEY }}
           ANTHROPIC_KEY:     ${{ secrets.ANTHROPIC_KEY }}
           GITHUB_TOKEN:      ${{ secrets.BODEKASSEN_TOKEN }}
+          BODEKASSEN_GH_TOKEN: ${{ secrets.BODEKASSEN_TOKEN }}
           EMAIL_AFSENDER:    ${{ secrets.EMAIL_AFSENDER }}
           EMAIL_MODTAGER:    ${{ secrets.EMAIL_MODTAGER }}
           EMAIL_PASSWORD:    ${{ secrets.EMAIL_PASSWORD }}
