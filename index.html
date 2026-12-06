@@ -108,6 +108,7 @@ td.red { color: #C00000; font-weight: 700; }
 <div class="nav-tabs">
   <div class="nav-tab active" id="tab-runde" onclick="showPage('runde',this)">Rundeoversigt</div>
   <div class="nav-tab" id="tab-stats" onclick="showPage('stats',this)">Statistik</div>
+  <div class="nav-tab" id="tab-predictions" onclick="showPage('predictions',this)">Kampoptakt ⚽</div>
 </div>
 
 <div class="controls" id="rundeControls">
@@ -154,6 +155,13 @@ td.red { color: #C00000; font-weight: 700; }
         </table>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- ══ PREDICTIONS PAGE ══════════════════════════════════════════════════ -->
+<div id="page-predictions" class="page">
+  <div style="padding:24px 32px;max-width:900px;">
+    <div id="predictions-content" class="loading">Henter kampoptakt...</div>
   </div>
 </div>
 
@@ -259,7 +267,7 @@ td.red { color: #C00000; font-weight: 700; }
 </div>
 
 <script>
-let allData = [], cashflowData = [], charts = {}, statsRendered = false;
+let allData = [], cashflowData = [], charts = {}, statsRendered = false, predictionsLoaded = false;
 
 const XLSX_URL     = "https://raw.githubusercontent.com/tobiaskragh97/Bodekassen/main/bodekasse.xlsx";
 const CASHFLOW_URL = "https://raw.githubusercontent.com/tobiaskragh97/Bodekassen/main/Cashflow.xlsx";
@@ -274,6 +282,26 @@ function showPage(name, el) {
   el.classList.add('active');
   document.getElementById('rundeControls').style.display = name === 'runde' ? 'flex' : 'none';
   if (name === 'stats' && !statsRendered) { renderStats(); statsRendered = true; }
+  if (name === 'predictions' && !predictionsLoaded) { loadPredictions(); predictionsLoaded = true; }
+}
+
+async function loadPredictions() {
+  const el = document.getElementById('predictions-content');
+  try {
+    const url = "https://raw.githubusercontent.com/tobiaskragh97/Bodekassen/main/predictions.html?t=" + Date.now();
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("ikke klar");
+    const html = await res.text();
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, 'text/html');
+    // Fjern h2 og navigation fra den indlejrede side
+    doc.querySelectorAll('h2, a').forEach(e => e.remove());
+    el.innerHTML = doc.body.innerHTML;
+    el.className = '';
+  } catch(e) {
+    el.innerHTML = '<p style="color:#888;padding:20px 0;">Kampoptakt genereres automatisk efter hver runde. 🤖</p>';
+    el.className = '';
+  }
 }
 
 async function loadData() {
