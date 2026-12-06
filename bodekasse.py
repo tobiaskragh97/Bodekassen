@@ -471,6 +471,32 @@ def download_cashflow():
     with open(CASHFLOW_FILE, "wb") as f:
         f.write(base64.b64decode(r.json()["content"]))
 
+def download_bodekasse():
+    """Henter bodekasse.xlsx fra GitHub og gemmer lokalt."""
+    import base64
+    headers = {"Authorization": f"token {GITHUB_TOKEN}"}
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{OUTPUT_FILE}"
+    r = requests.get(url, headers=headers)
+    if r.status_code != 200:
+        print(f"  Advarsel: kunne ikke hente {OUTPUT_FILE} ({r.status_code}) — starter fra scratch.")
+        return
+    with open(OUTPUT_FILE, "wb") as f:
+        f.write(base64.b64decode(r.json()["content"]))
+    print(f"  {OUTPUT_FILE} hentet fra GitHub ✓")
+
+def download_bodekasse():
+    """Henter bodekasse.xlsx fra GitHub og gemmer lokalt."""
+    import base64
+    headers = {"Authorization": f"token {GITHUB_TOKEN}"}
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{OUTPUT_FILE}"
+    r = requests.get(url, headers=headers)
+    if r.status_code != 200:
+        print(f"  Advarsel: kunne ikke hente {OUTPUT_FILE} ({r.status_code}) — starter fra scratch.")
+        return
+    with open(OUTPUT_FILE, "wb") as f:
+        f.write(base64.b64decode(r.json()["content"]))
+    print(f"  {OUTPUT_FILE} hentet fra GitHub ✓")
+
 def cashflow_has_round(matchday, season_label):
     if not Path(CASHFLOW_FILE).exists(): return False
     wb = load_workbook(CASHFLOW_FILE, read_only=True); ws = wb.active
@@ -641,8 +667,9 @@ def main():
         return
 
     print(f"Bødekassen — sæson {SEASON}/{SEASON+1}")
-    print("Henter Cashflow fra GitHub...")
+    print("Henter filer fra GitHub...")
     download_cashflow()
+    download_bodekasse()
 
     done = get_processed_rounds(OUTPUT_FILE)
     new_rounds = [r for r in range(1, 39) if r not in done]
