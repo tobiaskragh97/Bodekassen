@@ -329,7 +329,9 @@ async function loadData() {
     const ws2 = wb2.Sheets[wb2.SheetNames[0]];
     cashflowData = XLSX.utils.sheet_to_json(ws2, {defval:0});
     // Find beløb-kolonnen — brug position (4. kolonne) da æøå kan give encoding-problemer
-    window.beløbKey = Object.keys(cashflowData[0]||{})[3];
+    const cfKeys = Object.keys(cashflowData[0]||{});
+    window.beløbKey = cfKeys.find(k => /bel[ø|o]b/i.test(k) || /amount/i.test(k)) || cfKeys[3];
+    console.log("Cashflow kolonner:", cfKeys, "→ bruger:", window.beløbKey);
 
     const kasse = cashflowData.reduce((s,r) => s+(parseFloat(r[window.beløbKey])||0), 0);
     document.getElementById("kasseAmt").textContent = fmt(kasse);
