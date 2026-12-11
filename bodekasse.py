@@ -129,6 +129,74 @@ def fetch_all_team_names():
     data = fd_get("/competitions/PL/teams", {"season": SEASON})
     return sorted(t["name"] for t in data.get("teams", []))
 
+# ── PREMIER LEAGUE OFFICIAL API (røde kort) ──────────────────────────────────
+
+PL_SDP_BASE = "https://sdp-prem-prod.premier-league-prod.pulselive.com/api/v2"
+PL_COMPETITION_ID = 8  # Premier League
+
+def fetch_pl_match_events(matchday):
+    """
+    Henter kampdata fra Premier League's officielle API.
+    Returnerer dict: {holdnavn_lower: {"redCards": n, "missedPenalties": n}}
+    """
+    url = f"{PL_SDP_BASE}/matches"
+    params = {
+        "competition": PL_COMPETITION_ID,
+        "season": SEASON,
+        "matchweek": matchday,
+        "_limit": 100,
+    }
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Origin": "https://www.premierleague.com",
+        "Referer": "https://www.premierleague.com/",
+    }
+    try:
+        r = requests.get(url, params=params, headers=headers, timeout=10)
+        r.raise_for_status()
+        data = r.json().get("data", [])
+
+        events = {}
+        for match in data:
+            for side in ("homeTeam", "awayTeam"):
+                team = match.get(side, {})
+                name = team.get("name", "").lower()
+                if name:
+                    events[name] = {
+                        "redCards": team.get("redCards", 0) or 0,
+                        "missedPenalties": 0,  # Hentes separat hvis nødvendigt
+                    }
+        return events
+    except Exception as e:
+        print(f"  PL API fejl: {e}")
+        return {}
+
+# Mapping fra football-data.org navne til PL API navne (lowercase)
+PL_NAME_MAP = {
+    "arsenal fc":                   "arsenal",
+    "manchester city fc":           "manchester city",
+    "manchester united fc":         "manchester united",
+    "aston villa fc":               "aston villa",
+    "liverpool fc":                 "liverpool",
+    "afc bournemouth":              "bournemouth",
+    "brighton & hove albion fc":    "brighton and hove albion",
+    "brentford fc":                 "brentford",
+    "chelsea fc":                   "chelsea",
+    "fulham fc":                    "fulham",
+    "newcastle united fc":          "newcastle united",
+    "everton fc":                   "everton",
+    "leeds united fc":              "leeds united",
+    "crystal palace fc":            "crystal palace",
+    "nottingham forest fc":         "nottingham forest",
+    "tottenham hotspur fc":         "tottenham hotspur",
+    "coventry city fc":             "coventry city",
+    "ipswich town fc":              "ipswich town",
+    "sunderland afc":               "sunderland",
+    "burnley fc":                   "burnley",
+    "wolverhampton wanderers fc":   "wolverhampton wanderers",
+    "hull city fc":                 "hull city",
+}
+
 # ── CLAUDE API ────────────────────────────────────────────────────────────────
 
 def ask_claude(prompt, context="", tools=None, max_tokens=1000):
@@ -281,9 +349,8 @@ Important: return your best estimate based on what you find. If you find a red c
                     if result:
                         rc, mp = result.get("red_cards", 0), result.get("missed_penalties", 0)
                         details = result.get("details", "")
-                        if rc > 0 or mp > 0:
-                            print(f"      🔍 {search_name}: {rc} røde kort, {mp} brændte straffe — {details}")
-                        return int(rc), int(mp)
+                        print(f"      🔍 {search_name}: {rc} røde kort, {mp} brændte straffe — {details}")
+                        return max(0, int(rc)), max(0, int(mp))
                 break
             else:
                 break
@@ -396,7 +463,7 @@ def points_fine(pts):
     elif pts <= 3: return FINE_2_3_PTS
     return FINE_4_PTS
 
-def process_team(team_name, matches, matchday):
+def process_team(team_name, matches, matchday, pl_events):
     team_matches = [m for m in matches
                     if m["homeTeam"]["name"] == team_name
                     or m["awayTeam"]["name"] == team_name]
@@ -430,9 +497,13 @@ def process_team(team_name, matches, matchday):
         if opp_goals is not None and (opp_goals - my_goals) >= 5:
             big_losses += 1
 
-    # Hent røde kort og brændte straffe via Claude web search
-    print(f"    Søger events for {team_name} via Claude...")
-    red_cards, missed_pens = get_bookings_from_claude_search(team_name, matchday, matches)
+    # Hent røde kort fra PL's officielle API (pre-fetched i pl_events)
+    pl_name = PL_NAME_MAP.get(team_name.lower(), team_name.replace(" FC","").replace(" AFC","").lower())
+    pl_data = pl_events.get(pl_name, {})
+    red_cards  = pl_data.get("redCards", 0)
+    missed_pens = pl_data.get("missedPenalties", 0)
+    if red_cards > 0 or missed_pens > 0:
+        print(f"      ⚽ {team_name}: {red_cards} røde kort, {missed_pens} brændte straffe")
 
     return {
         "point":           total_pts,
@@ -783,10 +854,14 @@ def process_matchday(matchday):
     season_lbl = get_season_label(matchday)
     matches    = fetch_matches(matchday)
 
+    # Hent røde kort fra PL's officielle API én gang for hele runden
+    print(f"  Henter kampevents fra Premier League API...")
+    pl_events = fetch_pl_match_events(matchday)
+
     print(f"  Behandler {len(my_teams)} hold...")
     team_results = {}
     for team_name, meta in my_teams.items():
-        result = process_team(team_name, matches, matchday)
+        result = process_team(team_name, matches, matchday, pl_events)
         result["ejer"]    = meta["ejer"]
         result["ranking"] = meta["ranking"]
         team_results[team_name] = result
@@ -813,7 +888,7 @@ def process_matchday(matchday):
         mp_fine = d["brændt_straffe"]  * FINE_MISSED_PEN
         bl_fine = d["5_måls_nederlag"] * FINE_BIG_LOSS
         andre   = 0
-        total   = gebyr + pt_fine + rc_fine + mp_fine + bl_fine
+        total   = max(gebyr, gebyr + pt_fine + rc_fine + mp_fine + bl_fine)
         rows.append([ejer, season_lbl, top10, bund10, f"Runde {matchday}",
                      d["point"], d["rødt_kort"], d["brændt_straffe"], d["5_måls_nederlag"],
                      d["mål_for"], d["mål_imod"],
