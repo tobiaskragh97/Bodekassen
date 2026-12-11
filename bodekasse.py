@@ -178,21 +178,20 @@ def get_bookings_from_claude_search(team_name, matchday, matches):
     # Kortere holdnavn til søgning (fjern FC/AFC)
     search_name = team_name.replace(" FC", "").replace(" AFC", "").strip()
 
-    prompt = f"""Search for red cards and missed penalties in {search_name}'s Premier League match in Gameweek {matchday} of the 2026/27 season.
+    prompt = f"""Search for the Premier League match report for {search_name} in Gameweek {matchday} of the 2026/27 season (started August 2026).
 
 Match: {team_match_info if team_match_info else f"{search_name} Premier League gameweek {matchday} 2026-27"}
 
-Search for "{search_name} red card Premier League gameweek {matchday} 2026" to find the match report.
+Search for: "{search_name} red card Premier League gameweek {matchday} 2026-27"
 
-After searching:
-1. Find which player(s) received red cards — note which TEAM each player plays for
-2. Find any missed penalties — note which TEAM the player plays for
-3. Count ONLY events where the player is a {search_name} player
+Then search the match report and count:
+- How many red cards did {search_name} receive in this match? (look for red card icons, dismissals, sent off)
+- How many penalties did {search_name} miss in this match?
 
-Respond with ONLY this JSON (no other text):
-{{"red_cards": <number>, "missed_penalties": <number>, "details": "<player> (<club>) - <event>"}}
+Return ONLY this JSON object, nothing else:
+{{"red_cards": <integer>, "missed_penalties": <integer>, "details": "<what you found>"}}
 
-If nothing found after searching, return: {{"red_cards": 0, "missed_penalties": 0, "details": "none found"}}"""
+Important: return your best estimate based on what you find. If you find a red card in the match, count it. Do not return 0 just because you are uncertain — make your best judgment."""
 
     tools = [
         {
