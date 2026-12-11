@@ -294,7 +294,6 @@ async function loadPredictions() {
     const html = await res.text();
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, 'text/html');
-    // Fjern h2 og navigation fra den indlejrede side
     doc.querySelectorAll('h2, a').forEach(e => e.remove());
     el.innerHTML = doc.body.innerHTML;
     el.className = '';
@@ -306,34 +305,25 @@ async function loadPredictions() {
 
 async function loadData() {
   try {
-    const [r1, r2] = await Promise.all([
-      fetch(XLSX_URL + "?t=" + Date.now()),
-      fetch(CASHFLOW_URL + "?t=" + Date.now())
-    ]);
-    allData = XLSX.utils.sheet_to_json(
-      XLSX.read(await r1.arrayBuffer(), {type:"array"}).Sheets[
-        XLSX.read(await (await fetch(XLSX_URL+"?t=0")).arrayBuffer(),{type:"array"}).SheetNames[0]
-      ] || XLSX.read(await r1.arrayBuffer(),{type:"array"}).Sheets[
-        XLSX.read(await r1.arrayBuffer(),{type:"array"}).SheetNames[0]
-      ], {defval:0}
-    ).filter(r => r["Navn"] && r["Navn"] !== "Ingen");
-
-    // simpler re-read
-    const buf1 = await (await fetch(XLSX_URL+"?t="+Date.now())).arrayBuffer();
-    const wb1 = XLSX.read(buf1,{type:"array"});
-    allData = XLSX.utils.sheet_to_json(wb1.Sheets[wb1.SheetNames[0]],{defval:0})
+    // Hent bodekasse.xlsx
+    const buf1 = await (await fetch(XLSX_URL + "?t=" + Date.now())).arrayBuffer();
+    const wb1 = XLSX.read(buf1, {type:"array"});
+    allData = XLSX.utils.sheet_to_json(wb1.Sheets[wb1.SheetNames[0]], {defval:0})
       .filter(r => r["Navn"] && r["Navn"] !== "Ingen");
 
-    const buf2 = await (await fetch(CASHFLOW_URL+"?t="+Date.now())).arrayBuffer();
-    const wb2 = XLSX.read(buf2,{type:"array"});
+    // Hent Cashflow.xlsx
+    const buf2 = await (await fetch(CASHFLOW_URL + "?t=" + Date.now())).arrayBuffer();
+    const wb2 = XLSX.read(buf2, {type:"array"});
     const ws2 = wb2.Sheets[wb2.SheetNames[0]];
     cashflowData = XLSX.utils.sheet_to_json(ws2, {defval:0});
-    // Find beløb-kolonnen — brug position (4. kolonne) da æøå kan give encoding-problemer
-    const cfKeys = Object.keys(cashflowData[0]||{});
-    window.beløbKey = cfKeys.find(k => /bel[ø|o]b/i.test(k) || /amount/i.test(k)) || cfKeys[3];
-    console.log("Cashflow kolonner:", cfKeys, "→ bruger:", window.beløbKey);
 
-    const kasse = cashflowData.reduce((s,r) => s+(parseFloat(r[window.beløbKey])||0), 0);
+    // Find beløb-kolonnen — søg efter navn der indeholder "beløb" eller "belob",
+    // ellers tag den 4. kolonne (index 3) som fallback
+    const cfKeys = Object.keys(cashflowData[0] || {});
+    window.beløbKey = cfKeys.find(k => /bel.b/i.test(k) || /amount/i.test(k)) || cfKeys[3];
+
+    // Summer ALLE rækker (positive indbetalinger + negative udgifter = korrekt beholdning)
+    const kasse = cashflowData.reduce((s, r) => s + (parseFloat(r[window.beløbKey]) || 0), 0);
     document.getElementById("kasseAmt").textContent = fmt(kasse);
 
     initFilters(); render();
@@ -459,7 +449,7 @@ function renderStats() {
   document.getElementById("k-nederlag").textContent      = byNederlag[0][0];
   document.getElementById("k-nederlag-sub").textContent  = `Antal: ${byNederlag[0][1].nederlag} – ${Math.round(byNederlag[0][1].nederlag/totalNed*100)} %`;
 
-  // Stats table — sorted by 5-mål desc (matching Power BI)
+  // Stats table — sorted by point desc
   const byPoint = Object.entries(perPerson).sort((a,b)=>b[1].point-a[1].point);
   document.getElementById("statsBody").innerHTML = byPoint.map(([n,d])=>`
     <tr>
@@ -476,7 +466,6 @@ function renderStats() {
     const k = r["Kategori"]||"Andet";
     katMap[k] = (katMap[k]||0) + (parseFloat(r[window.beløbKey])||0);
   });
-  // Sort: positive first, then negative
   const katEntries = Object.entries(katMap).sort((a,b) => b[1]-a[1]);
   const vLabels = katEntries.map(([k])=>k);
   const vVals   = katEntries.map(([,v])=>Math.round(v));
@@ -489,7 +478,6 @@ function renderStats() {
   mkChart("chartVandfald", "bar", vLabels, vVals, vColors, true);
 
   // ── PERSON (horizontal) ──
-  // Chart.js horizontal bars render bottom-to-top, so ascending order = highest at top
   const pLabels = byTotal.map(([n])=>n);
   const pVals   = byTotal.map(([,d])=>d.total);
   mkChart("chartPerson", "bar", pLabels, pVals, "#1F3864", false, true);
@@ -497,10 +485,7 @@ function renderStats() {
   // ── SÆSON (horizontal) ──
   const sæsonMap = {};
   allData.forEach(r=>{sæsonMap[r["Sæson"]]=(sæsonMap[r["Sæson"]]||0)+(r["Total"]||0);});
-  const sæsonOrder = ["Efterår","Forår"];
   const sLabelsSorted = Object.keys(sæsonMap).sort((a, b) => {
-    // Efterår år X = (X-2022)*2, Forår år X = (X-2022)*2-1
-    // Giver: Efterår 2022=0, Forår 2023=1, Efterår 2023=2, Forår 2024=3...
     const idx = s => {
       const [type, year] = s.split(" ");
       const y = parseInt(year);
@@ -508,7 +493,6 @@ function renderStats() {
     };
     return idx(a) - idx(b);
   });
-  // Chart.js renderer bottom-to-top, så nyeste øverst = reverse
   const sLabels = [...sLabelsSorted].reverse();
   const sVals = sLabels.map(s => Math.round(sæsonMap[s]));
   mkChart("chartSæson", "bar", sLabels, sVals, "#2563a8", false, true);
