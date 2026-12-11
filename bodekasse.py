@@ -15,14 +15,13 @@ from pathlib import Path
 from datetime import date
 
 # ── SETTINGS ────────────────────────────────────────────────────────────────
-# Nøgler hentes fra environment variables (GitHub Secrets) eller direkte
+# Nøgler hentes KUN fra environment variables (GitHub Secrets)
 API_KEY           = os.environ.get("FOOTBALL_DATA_KEY", "").strip()
-API_FOOTBALL_KEY  = os.environ.get("API_FOOTBALL_KEY", "").strip()
-ANTHROPIC_KEY     = os.environ.get("ANTHROPIC_KEY", "").strip()
+ANTHROPIC_KEY     = os.environ.get("ANTHROPIC_KEY",     "").strip()
 GITHUB_TOKEN      = os.environ.get("BODEKASSEN_GH_TOKEN", "").strip()
-EMAIL_AFSENDER    = os.environ.get("EMAIL_AFSENDER", "").strip()
-EMAIL_MODTAGER    = os.environ.get("EMAIL_MODTAGER", "").strip()
-EMAIL_ADGANGSKODE = os.environ.get("EMAIL_PASSWORD", "").strip()
+EMAIL_AFSENDER    = os.environ.get("EMAIL_AFSENDER",    "").strip()
+EMAIL_MODTAGER    = os.environ.get("EMAIL_MODTAGER",    "").strip()
+EMAIL_ADGANGSKODE = os.environ.get("EMAIL_PASSWORD",    "").strip()
 
 SEASON      = 2026
 OUTPUT_FILE = "bodekasse.xlsx"
@@ -109,7 +108,7 @@ def fd_get(endpoint, params=None, retries=3):
     for attempt in range(retries):
         r = requests.get(f"{FD_BASE}{endpoint}", headers=FD_HEADERS, params=params, timeout=10)
         if r.status_code == 429:
-            wait = 65  # vent 65 sekunder ved rate limit
+            wait = 65
             print(f"  Rate limit nået — venter {wait}s...")
             time.sleep(wait)
             continue
@@ -122,7 +121,6 @@ def fetch_matches(matchday):
     return data.get("matches", [])
 
 def fetch_standings():
-    """Henter aktuel PL-stilling."""
     data = fd_get("/competitions/PL/standings", {"season": SEASON})
     table = data.get("standings", [{}])[0].get("table", [])
     return [{"position": t["position"], "team": t["team"]["name"]} for t in table]
@@ -131,71 +129,261 @@ def fetch_all_team_names():
     data = fd_get("/competitions/PL/teams", {"season": SEASON})
     return sorted(t["name"] for t in data.get("teams", []))
 
-# ── API-FOOTBALL (bookings + events) ────────────────────────────────────────
+# ── CLAUDE API ────────────────────────────────────────────────────────────────
 
-AF_BASE    = "https://v3.football.api-sports.io"
-AF_HEADERS = {"x-apisports-key": API_FOOTBALL_KEY}
+def ask_claude(prompt, context="", tools=None, max_tokens=1000):
+    """Kalder Claude API og returnerer svaret. Understøtter tool_use."""
+    headers = {
+        "x-api-key": ANTHROPIC_KEY,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    payload = {
+        "model": "claude-sonnet-4-6",
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": f"{context}\n\n{prompt}".strip()}],
+    }
+    if tools:
+        payload["tools"] = tools
 
-# Hardkodet mapping fra football-data.org navne til API-Football hold-IDs for PL 2026/27
-# Disse hentes dynamisk første gang via fetch_af_team_id()
-AF_TEAM_ID_CACHE = {}
-
-def af_get(endpoint, params=None):
-    time.sleep(1)  # API-Football rate limit
-    r = requests.get(f"{AF_BASE}/{endpoint}", headers=AF_HEADERS, params=params, timeout=10)
+    r = requests.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload, timeout=60)
     r.raise_for_status()
     return r.json()
 
-def fetch_af_fixtures(matchday):
-    """Henter kampe fra API-Football for den givne runde."""
-    # API-Football bruger league ID 39 for Premier League
-    data = af_get("fixtures", {"league": 39, "season": SEASON, "round": f"Regular Season - {matchday}"})
-    return data.get("response", [])
+# ── CLAUDE WEB SEARCH FOR RØDE KORT OG BRÆNDTE STRAFFE ───────────────────────
 
-def fetch_af_events(fixture_id):
-    """Henter events (røde kort, straffe) for en kamp fra API-Football."""
-    time.sleep(1)
-    data = af_get("fixtures/events", {"fixture": fixture_id})
-    return data.get("response", [])
+def get_bookings_from_claude_search(team_name, matchday, matches):
+    """
+    Bruger Claude med web_search tool til at finde røde kort og
+    brændte straffe for et givent hold i en PL-runde.
 
-def get_bookings_from_af(team_name, matchday):
-    """Henter røde kort og brændte straffe for et hold i en runde via API-Football."""
-    red_cards = 0
-    missed_pens = 0
+    Returnerer (red_cards, missed_pens) som integers.
+    """
+    if not ANTHROPIC_KEY:
+        return 0, 0
+
+    # Find holdets kamp i denne runde for at give Claude bedre kontekst
+    team_match_info = ""
+    for m in matches:
+        home = m.get("homeTeam", {}).get("name", "")
+        away = m.get("awayTeam", {}).get("name", "")
+        if team_name == home or team_name == away:
+            ft = m.get("score", {}).get("fullTime", {})
+            h_goals = ft.get("home", "?")
+            a_goals = ft.get("away", "?")
+            match_date = m.get("utcDate", "")[:10] if m.get("utcDate") else ""
+            team_match_info = f"{home} {h_goals}-{a_goals} {away} ({match_date})"
+            break
+
+    # Kortere holdnavn til søgning (fjern FC/AFC)
+    search_name = team_name.replace(" FC", "").replace(" AFC", "").strip()
+
+    prompt = f"""Search for red cards and missed penalties for {search_name} in Premier League Gameweek {matchday} of the 2026/27 season.
+
+Match: {team_match_info if team_match_info else f"{search_name} Premier League gameweek {matchday} 2026-27"}
+
+Search for: "{search_name} red card Premier League {matchday} 2026" and "{search_name} missed penalty Premier League gameweek {matchday} 2026"
+
+After searching, respond with ONLY a JSON object in this exact format (no other text):
+{{"red_cards": <number>, "missed_penalties": <number>, "details": "<brief description of what you found>"}}
+
+If you find no red cards or missed penalties, return zeros. Only count events from this specific match in gameweek {matchday}."""
+
+    tools = [
+        {
+            "name": "web_search",
+            "description": "Search the web for Premier League match events",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "The search query"
+                    }
+                },
+                "required": ["query"]
+            }
+        }
+    ]
 
     try:
-        fixtures = fetch_af_fixtures(matchday)
-        for fixture in fixtures:
-            home = fixture.get("teams", {}).get("home", {}).get("name", "")
-            away = fixture.get("teams", {}).get("away", {}).get("name", "")
+        response = ask_claude(prompt, tools=tools, max_tokens=2000)
 
-            # Simpel fuzzy match på holdnavn
-            team_short = team_name.replace(" FC", "").replace(" AFC", "").lower()
-            if team_short not in home.lower() and team_short not in away.lower():
-                continue
+        # Håndter tool_use loop
+        messages = [{"role": "user", "content": f"{prompt}"}]
 
-            fixture_id = fixture["fixture"]["id"]
-            events = fetch_af_events(fixture_id)
+        # Hvis Claude vil bruge web_search, kør agentic loop
+        max_iterations = 5
+        iteration = 0
 
-            for event in events:
-                event_team = event.get("team", {}).get("name", "")
-                if team_short not in event_team.lower():
-                    continue
+        while iteration < max_iterations:
+            iteration += 1
 
-                event_type   = event.get("type", "")
-                event_detail = event.get("detail", "")
+            # Check om vi har et svar med tool_use
+            content_blocks = response.get("content", [])
+            stop_reason = response.get("stop_reason", "")
 
-                if event_type == "Card" and event_detail == "Red Card":
-                    red_cards += 1
-                elif event_type == "subst":
-                    pass  # ikke relevant
-                elif event_detail in ("Missed Penalty", "Penalty missed"):
-                    missed_pens += 1
+            if stop_reason == "tool_use":
+                # Find alle tool_use blokke
+                tool_uses = [b for b in content_blocks if b.get("type") == "tool_use"]
+
+                if not tool_uses:
+                    break
+
+                # Kør web search for hver forespørgsel
+                tool_results = []
+                for tool_use in tool_uses:
+                    tool_id = tool_use.get("id")
+                    tool_input = tool_use.get("input", {})
+                    query = tool_input.get("query", "")
+
+                    # Udfør web søgning via requests til søgemaskine
+                    search_result = perform_web_search(query)
+                    tool_results.append({
+                        "type": "tool_result",
+                        "tool_use_id": tool_id,
+                        "content": search_result
+                    })
+
+                # Send tool resultater tilbage til Claude
+                headers_claude = {
+                    "x-api-key": ANTHROPIC_KEY,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                }
+
+                # Byg fuld besked-historik
+                messages.append({"role": "assistant", "content": content_blocks})
+                messages.append({"role": "user", "content": tool_results})
+
+                payload = {
+                    "model": "claude-sonnet-4-6",
+                    "max_tokens": 2000,
+                    "tools": tools,
+                    "messages": messages,
+                }
+                r = requests.post("https://api.anthropic.com/v1/messages",
+                                  headers=headers_claude, json=payload, timeout=60)
+                r.raise_for_status()
+                response = r.json()
+
+            elif stop_reason == "end_turn":
+                # Claude har givet et endeligt svar
+                text_blocks = [b for b in content_blocks if b.get("type") == "text"]
+                if text_blocks:
+                    text = text_blocks[0].get("text", "")
+                    # Parse JSON fra svaret
+                    result = parse_bookings_json(text)
+                    if result:
+                        rc, mp = result.get("red_cards", 0), result.get("missed_penalties", 0)
+                        details = result.get("details", "")
+                        if rc > 0 or mp > 0:
+                            print(f"      🔍 {search_name}: {rc} røde kort, {mp} brændte straffe — {details}")
+                        return int(rc), int(mp)
+                break
+            else:
+                break
+
+        return 0, 0
 
     except Exception as e:
-        print(f"    API-Football fejl for {team_name}: {e}")
+        print(f"    Claude søgning fejl for {team_name}: {e}")
+        return 0, 0
 
-    return red_cards, missed_pens
+
+def perform_web_search(query):
+    """
+    Udfører en web-søgning via DuckDuckGo Instant Answer API (gratis, ingen nøgle).
+    Returnerer tekst med søgeresultater til Claude.
+    """
+    try:
+        # DuckDuckGo HTML søgning
+        search_url = "https://html.duckduckgo.com/html/"
+        headers = {
+            "User-Agent": "Mozilla/5.0 (compatible; PL-Bodekasse/1.0)",
+        }
+        params = {"q": query, "kl": "en-gb"}
+        r = requests.post(search_url, data=params, headers=headers, timeout=10)
+
+        if r.status_code != 200:
+            return f"Søgning fejlede (HTTP {r.status_code})"
+
+        # Udtræk tekst fra HTML (simpel ekstraktion)
+        from html.parser import HTMLParser
+
+        class ResultParser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.results = []
+                self.current_text = []
+                self.in_result = False
+                self.depth = 0
+
+            def handle_starttag(self, tag, attrs):
+                attrs_dict = dict(attrs)
+                cls = attrs_dict.get("class", "")
+                if "result__snippet" in cls or "result__title" in cls or "result__a" in cls:
+                    self.in_result = True
+                    self.current_text = []
+
+            def handle_endtag(self, tag):
+                if self.in_result and tag in ("a", "span", "div"):
+                    text = " ".join(self.current_text).strip()
+                    if text and len(text) > 10:
+                        self.results.append(text)
+                    self.in_result = False
+
+            def handle_data(self, data):
+                if self.in_result:
+                    self.current_text.append(data.strip())
+
+        parser = ResultParser()
+        parser.feed(r.text[:50000])  # Begræns til første 50KB
+
+        snippets = parser.results[:10]  # Tag max 10 resultater
+
+        if snippets:
+            return f"Søgeresultater for '{query}':\n" + "\n".join(f"- {s}" for s in snippets)
+        else:
+            # Fallback: udtræk al tekst
+            import re
+            text = re.sub(r'<[^>]+>', ' ', r.text[:20000])
+            text = re.sub(r'\s+', ' ', text).strip()
+            return f"Søgeresultater for '{query}':\n{text[:2000]}"
+
+    except Exception as e:
+        return f"Søgning fejlede: {e}"
+
+
+def parse_bookings_json(text):
+    """Parser JSON fra Claudes svar om røde kort og straffe."""
+    import re
+    # Prøv direkte JSON parse
+    try:
+        # Find JSON objekt i teksten
+        match = re.search(r'\{[^{}]*"red_cards"[^{}]*\}', text, re.DOTALL)
+        if match:
+            return json.loads(match.group())
+    except Exception:
+        pass
+
+    # Prøv at parse hele teksten
+    try:
+        return json.loads(text.strip())
+    except Exception:
+        pass
+
+    # Manuel ekstraktion som fallback
+    rc_match = re.search(r'"red_cards":\s*(\d+)', text)
+    mp_match = re.search(r'"missed_penalties":\s*(\d+)', text)
+    if rc_match and mp_match:
+        return {
+            "red_cards": int(rc_match.group(1)),
+            "missed_penalties": int(mp_match.group(1)),
+        }
+
+    return None
+
 
 # ── BEREGNING ────────────────────────────────────────────────────────────────
 
@@ -238,9 +426,9 @@ def process_team(team_name, matches, matchday):
         if opp_goals is not None and (opp_goals - my_goals) >= 5:
             big_losses += 1
 
-    # Hent røde kort og brændte straffe fra API-Football
-    print(f"    Henter events for {team_name} fra API-Football...")
-    red_cards, missed_pens = get_bookings_from_af(team_name, matchday)
+    # Hent røde kort og brændte straffe via Claude web search
+    print(f"    Søger events for {team_name} via Claude...")
+    red_cards, missed_pens = get_bookings_from_claude_search(team_name, matchday, matches)
 
     return {
         "point":           total_pts,
@@ -253,22 +441,6 @@ def process_team(team_name, matches, matchday):
 
 # ── CLAUDE AGENT ─────────────────────────────────────────────────────────────
 
-def ask_claude(prompt, context=""):
-    """Kalder Claude API og returnerer svaret som tekst."""
-    headers = {
-        "x-api-key": ANTHROPIC_KEY,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-    }
-    payload = {
-        "model": "claude-sonnet-4-6",
-        "max_tokens": 1000,
-        "messages": [{"role": "user", "content": f"{context}\n\n{prompt}".strip()}],
-    }
-    r = requests.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload, timeout=30)
-    r.raise_for_status()
-    return r.json()["content"][0]["text"]
-
 def generate_mail_summary(runder_info, standings_context=""):
     """Claude genererer en naturlig mail-opsummering."""
     prompt = f"""Du er assistent for en Premier League bødekasse blandt venner.
@@ -280,7 +452,12 @@ Rundedata:
 
 Skriv KUN HTML til en email body (ingen html/body tags) — max 150 ord. Vær konkret og personlig."""
     try:
-        return ask_claude(prompt)
+        response = ask_claude(prompt, max_tokens=1000)
+        content = response.get("content", [])
+        for block in content:
+            if block.get("type") == "text":
+                return block["text"]
+        return ""
     except Exception as e:
         print(f"  Claude mail-summary fejl: {e}")
         return ""
@@ -311,7 +488,12 @@ Inkluder:
 
 Skriv i HTML format (ingen html/body tags), max 200 ord. Vær konkret og underholdende."""
     try:
-        return ask_claude(prompt)
+        response = ask_claude(prompt, max_tokens=1000)
+        content = response.get("content", [])
+        for block in content:
+            if block.get("type") == "text":
+                return block["text"]
+        return "<p>Predictions ikke tilgængelige denne runde.</p>"
     except Exception as e:
         print(f"  Claude predictions fejl: {e}")
         return "<p>Predictions ikke tilgængelige denne runde.</p>"
@@ -331,7 +513,7 @@ def check_and_update_foraar_teams(last_completed_round):
     bund10_teams = [t["team"] for t in standings[10:]]
 
     prompt = f"""Bødekassens hold skal opdateres til foråret (runde 20-38).
-Baseret på den aktuelle PL-stilling skal hvert hold i efterårskonfigurationen 
+Baseret på den aktuelle PL-stilling skal hvert hold i efterårskonfigurationen
 tildeles et nyt hold — enten fra top-10 eller bund-10.
 
 Nuværende efterårs-ejere og hold:
@@ -346,9 +528,15 @@ Fordel holdene jævnt — 9 ejere, 9 top-10 hold og 9 bund-10 hold.
 Returner kun JSON, ingen forklaring."""
 
     try:
-        response = ask_claude(prompt)
-        # Rens JSON fra Claude's svar
-        clean = response.strip()
+        response = ask_claude(prompt, max_tokens=1500)
+        content = response.get("content", [])
+        raw = ""
+        for block in content:
+            if block.get("type") == "text":
+                raw = block["text"]
+                break
+        # Rens JSON fra Claudes svar
+        clean = raw.strip()
         if "```" in clean:
             clean = clean.split("```")[1].replace("json", "").strip()
         new_config = json.loads(clean)
@@ -418,9 +606,7 @@ def upload_to_github(filepath, filename):
     print(f"  GitHub: {filename} {'uploadet ✓' if r.status_code in (200,201) else f'fejl ({r.status_code})'}")
 
 def upload_predictions_to_github(html_content):
-    """Uploader predictions som en separat HTML-fil."""
     import base64
-    # Wrap i komplet HTML side
     full_html = f"""<!DOCTYPE html>
 <html lang="da">
 <head>
@@ -472,26 +658,13 @@ def download_cashflow():
         f.write(base64.b64decode(r.json()["content"]))
 
 def download_bodekasse():
-    """Henter bodekasse.xlsx fra GitHub og gemmer lokalt."""
+    """Henter bodekasse.xlsx fra GitHub inden kørsel."""
     import base64
     headers = {"Authorization": f"token {GITHUB_TOKEN}"}
     url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{OUTPUT_FILE}"
     r = requests.get(url, headers=headers)
     if r.status_code != 200:
-        print(f"  Advarsel: kunne ikke hente {OUTPUT_FILE} ({r.status_code}) — starter fra scratch.")
-        return
-    with open(OUTPUT_FILE, "wb") as f:
-        f.write(base64.b64decode(r.json()["content"]))
-    print(f"  {OUTPUT_FILE} hentet fra GitHub ✓")
-
-def download_bodekasse():
-    """Henter bodekasse.xlsx fra GitHub og gemmer lokalt."""
-    import base64
-    headers = {"Authorization": f"token {GITHUB_TOKEN}"}
-    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{OUTPUT_FILE}"
-    r = requests.get(url, headers=headers)
-    if r.status_code != 200:
-        print(f"  Advarsel: kunne ikke hente {OUTPUT_FILE} ({r.status_code}) — starter fra scratch.")
+        print(f"  Advarsel: kunne ikke hente {OUTPUT_FILE} ({r.status_code})")
         return
     with open(OUTPUT_FILE, "wb") as f:
         f.write(base64.b64decode(r.json()["content"]))
@@ -666,9 +839,11 @@ def main():
             print(f"  {n}")
         return
 
+    print(f"# Hent seneste Excel-filer fra GitHub inden kørsel")
     print(f"Bødekassen — sæson {SEASON}/{SEASON+1}")
-    print("Henter filer fra GitHub...")
+    print("Henter Cashflow fra GitHub...")
     download_cashflow()
+    print("Henter bodekasse.xlsx fra GitHub...")
     download_bodekasse()
 
     done = get_processed_rounds(OUTPUT_FILE)
@@ -676,7 +851,6 @@ def main():
 
     if not new_rounds:
         print("Ingen nye runder at hente — alt er opdateret.")
-        # Generer predictions selv når der ikke er nye runder
         current_matchday = max(done) if done else 1
         print(f"\n🤖 Agent: Genererer predictions for runde {current_matchday + 1}...")
         try:
@@ -709,7 +883,6 @@ def main():
         print("\nIngen nye færdige runder fundet.")
         return
 
-    # Agentisk: opdater forårshold hvis runde 19 netop blev færdig
     if last_completed:
         check_and_update_foraar_teams(last_completed)
 
@@ -718,17 +891,13 @@ def main():
     upload_to_github(OUTPUT_FILE, OUTPUT_FILE)
     upload_to_github(CASHFLOW_FILE, CASHFLOW_FILE)
 
-    # Claude genererer mail-opsummering
     print("\n🤖 Agent: Genererer mail-opsummering...")
     runder_til_claude = [
-        {"label": r["label"], "total": r["total"],
-         "rækker": r["rækker"],
-         "røde_kort": sum(1 for m in r.get("matches",[]) for t in [m] if True)}
+        {"label": r["label"], "total": r["total"], "rækker": r["rækker"]}
         for r in runder_info
     ]
     claude_summary = generate_mail_summary(runder_til_claude)
 
-    # Claude genererer predictions for næste runde
     print("🤖 Agent: Genererer predictions for næste runde...")
     try:
         next_matchday = last_completed + 1
