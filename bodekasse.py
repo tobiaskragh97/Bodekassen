@@ -178,23 +178,21 @@ def get_bookings_from_claude_search(team_name, matchday, matches):
     # Kortere holdnavn til søgning (fjern FC/AFC)
     search_name = team_name.replace(" FC", "").replace(" AFC", "").strip()
 
-    prompt = f"""Search for red cards and missed penalties FOR {search_name} specifically in Premier League Gameweek {matchday} of the 2026/27 season.
+    prompt = f"""Search for red cards and missed penalties in {search_name}'s Premier League match in Gameweek {matchday} of the 2026/27 season.
 
 Match: {team_match_info if team_match_info else f"{search_name} Premier League gameweek {matchday} 2026-27"}
 
-Search for: "{search_name} red card Premier League gameweek {matchday} 2026-27"
+Search for "{search_name} red card Premier League gameweek {matchday} 2026" to find the match report.
 
-CRITICAL RULES:
-- Only count red cards given to {search_name} players (NOT the opposing team)
-- Only count missed penalties by {search_name} players (NOT the opposing team)
-- A red card "in the Chelsea vs Liverpool match" means you must check WHICH team the player plays for
-- If a player from the opposing team got a red card, that counts as 0 for {search_name}
-- Only count events from this specific gameweek {matchday} match
+After searching:
+1. Find which player(s) received red cards — note which TEAM each player plays for
+2. Find any missed penalties — note which TEAM the player plays for
+3. Count ONLY events where the player is a {search_name} player
 
-After searching, respond with ONLY a JSON object in this exact format (no other text):
-{{"red_cards": <number>, "missed_penalties": <number>, "details": "<player name> (<team name>) - <event type>"}}
+Respond with ONLY this JSON (no other text):
+{{"red_cards": <number>, "missed_penalties": <number>, "details": "<player> (<club>) - <event>"}}
 
-Example: {{"red_cards": 1, "missed_penalties": 0, "details": "Mac Allister (Liverpool) - red card 67'"}}"""
+If nothing found after searching, return: {{"red_cards": 0, "missed_penalties": 0, "details": "none found"}}"""
 
     tools = [
         {
