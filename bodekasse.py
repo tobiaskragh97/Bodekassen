@@ -922,17 +922,19 @@ def send_mail(runder_info, claude_summary=""):
     </p>
     </body></html>"""
 
+    modtagere = [m.strip() for m in EMAIL_MODTAGER.split(",") if m.strip()]
+
     msg = MIMEMultipart("alternative")
     msg["Subject"] = emne
     msg["From"]    = EMAIL_AFSENDER
-    msg["To"]      = EMAIL_MODTAGER
+    msg["To"]      = ", ".join(modtagere)
     msg.attach(MIMEText(html, "html"))
 
     try:
         with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
             server.login(EMAIL_AFSENDER, EMAIL_ADGANGSKODE)
-            server.sendmail(EMAIL_AFSENDER, EMAIL_MODTAGER, msg.as_string())
-        print(f"  Mail sendt til {EMAIL_MODTAGER} ✓")
+            server.sendmail(EMAIL_AFSENDER, modtagere, msg.as_string())
+        print(f"  Mail sendt til {len(modtagere)} modtager(e) ✓")
     except Exception as e:
         print(f"  Mail fejlede: {e}")
 
