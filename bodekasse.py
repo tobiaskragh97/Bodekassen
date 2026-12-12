@@ -134,10 +134,62 @@ def fetch_all_team_names():
 PL_SDP_BASE = "https://sdp-prem-prod.premier-league-prod.pulselive.com/api/v2"
 PL_COMPETITION_ID = 8  # Premier League
 
+def fetch_pl_commentary_missed_pens(match_id, team1_id, team2_id):
+    """
+    Henter commentary for en kamp og tæller brændte straffe pr. hold.
+    Returnerer dict: {team_id: antal_brændte_straffe}
+    Brændte straffe har type="post" og kommentar der starter med "Penalty missed!"
+    """
+    url = f"{PL_SDP_BASE}/matches/{match_id}/commentary"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Origin": "https://www.premierleague.com",
+        "Referer": "https://www.premierleague.com/",
+    }
+    missed = {str(team1_id): 0, str(team2_id): 0}
+    next_token = None
+
+    for _ in range(10):  # Max 10 sider = 1000 kommentarer
+        params = {"_limit": 100, "lang": "en"}
+        if next_token:
+            params["_next"] = next_token
+
+        try:
+            r = requests.get(url, params=params, headers=headers, timeout=10)
+            r.raise_for_status()
+            data = r.json()
+        except Exception as e:
+            print(f"    Commentary fejl for kamp {match_id}: {e}")
+            break
+
+        for entry in data.get("data", []):
+            comment = entry.get("comment", "")
+            team1 = str(entry.get("team1", ""))
+            entry_type = entry.get("type", "")
+            # Brændt straffe: ramt stolpen, reddet af keeper, eller direkte forbi
+            is_missed_pen = (
+                (entry_type == "post" and comment.startswith("Penalty missed!")) or
+                (entry_type == "penalty saved" and comment.startswith("Penalty saved")) or
+                (entry_type == "penalty missed")
+            )
+            if is_missed_pen:
+                if team1 in missed:
+                    missed[team1] += 1
+                    print(f"    ⚽ Brændt straffe fundet i kamp {match_id}: {comment[:60]}")
+
+        next_token = data.get("pagination", {}).get("_next")
+        if not next_token:
+            break
+
+    return missed
+
+
 def fetch_pl_match_events(matchday):
     """
     Henter kampdata fra Premier League's officielle API.
     Returnerer dict: {holdnavn_lower: {"redCards": n, "missedPenalties": n}}
+    Røde kort hentes direkte fra match-objektet.
+    Brændte straffe hentes via commentary-endpointet.
     """
     url = f"{PL_SDP_BASE}/matches"
     params = {
@@ -158,14 +210,33 @@ def fetch_pl_match_events(matchday):
 
         events = {}
         for match in data:
-            for side in ("homeTeam", "awayTeam"):
-                team = match.get(side, {})
-                name = team.get("name", "").lower()
-                if name:
-                    events[name] = {
-                        "redCards": team.get("redCards", 0) or 0,
-                        "missedPenalties": 0,  # Hentes separat hvis nødvendigt
-                    }
+            match_id = match.get("id")
+            home = match.get("homeTeam", {})
+            away = match.get("awayTeam", {})
+            home_id = str(home.get("id", ""))
+            away_id = str(away.get("id", ""))
+            home_name = home.get("name", "").lower()
+            away_name = away.get("name", "").lower()
+
+            if not home_name or not away_name:
+                continue
+
+            # Røde kort direkte fra match-objektet
+            events[home_name] = {
+                "redCards": home.get("redCards", 0) or 0,
+                "missedPenalties": 0,
+            }
+            events[away_name] = {
+                "redCards": away.get("redCards", 0) or 0,
+                "missedPenalties": 0,
+            }
+
+            # Brændte straffe via commentary
+            if match_id:
+                missed = fetch_pl_commentary_missed_pens(match_id, home_id, away_id)
+                events[home_name]["missedPenalties"] = missed.get(home_id, 0)
+                events[away_name]["missedPenalties"] = missed.get(away_id, 0)
+
         return events
     except Exception as e:
         print(f"  PL API fejl: {e}")
