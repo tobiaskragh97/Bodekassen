@@ -105,28 +105,31 @@ FD_BASE    = "https://api.football-data.org/v4"
 FD_HEADERS = {"X-Auth-Token": API_KEY}
 
 def fd_get(endpoint, params=None, retries=3):
+    headers = {"X-Auth-Token": os.environ.get("FOOTBALL_DATA_KEY", "").strip()}
     for attempt in range(retries):
-        r = requests.get(f"{FD_BASE}{endpoint}", headers=FD_HEADERS, params=params, timeout=10)
+        r = requests.get(f"{FD_BASE}{endpoint}", headers=headers, params=params, timeout=10)
         if r.status_code == 429:
             wait = 65
             print(f"  Rate limit nået — venter {wait}s...")
             time.sleep(wait)
             continue
+        if not r.ok:
+            print(f"  API fejl {r.status_code}: {r.text[:300]}")
         r.raise_for_status()
         return r.json()
     raise Exception(f"API fejl efter {retries} forsøg")
 
 def fetch_matches(matchday):
-    data = fd_get("/competitions/PL/matches", {"matchday": matchday, "season": SEASON})
+    data = fd_get("/competitions/PL/matches", {"matchday": matchday})
     return data.get("matches", [])
 
 def fetch_standings():
-    data = fd_get("/competitions/PL/standings", {"season": SEASON})
+    data = fd_get("/competitions/PL/standings", {})
     table = data.get("standings", [{}])[0].get("table", [])
     return [{"position": t["position"], "team": t["team"]["name"]} for t in table]
 
 def fetch_all_team_names():
-    data = fd_get("/competitions/PL/teams", {"season": SEASON})
+    data = fd_get("/competitions/PL/teams", {})
     return sorted(t["name"] for t in data.get("teams", []))
 
 # ── PREMIER LEAGUE OFFICIAL API (røde kort) ──────────────────────────────────
@@ -207,10 +210,11 @@ def fetch_pl_match_events(matchday):
         r = requests.get(url, params=params, headers=headers, timeout=10)
         r.raise_for_status()
         data = r.json().get("data", [])
+        print(f"    PL API returnerede {len(data)} kampe for matchweek={matchday}, season={SEASON}")
 
         events = {}
         for match in data:
-            match_id = match.get("id")
+            match_id = match.get("matchId") or match.get("id")
             home = match.get("homeTeam", {})
             away = match.get("awayTeam", {})
             home_id = str(home.get("id", ""))
@@ -232,6 +236,7 @@ def fetch_pl_match_events(matchday):
             }
 
             # Brændte straffe via commentary
+            print(f"    Kamp: {home_name} vs {away_name}, match_id={match_id}")
             if match_id:
                 missed = fetch_pl_commentary_missed_pens(match_id, home_id, away_id)
                 events[home_name]["missedPenalties"] = missed.get(home_id, 0)
