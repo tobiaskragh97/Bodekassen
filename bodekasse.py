@@ -113,8 +113,6 @@ def fd_get(endpoint, params=None, retries=3):
             print(f"  Rate limit nået — venter {wait}s...")
             time.sleep(wait)
             continue
-        if not r.ok:
-            print(f"  API fejl {r.status_code}: {r.text[:300]}")
         r.raise_for_status()
         return r.json()
     raise Exception(f"API fejl efter {retries} forsøg")
@@ -210,8 +208,6 @@ def fetch_pl_match_events(matchday):
         r = requests.get(url, params=params, headers=headers, timeout=10)
         r.raise_for_status()
         data = r.json().get("data", [])
-        print(f"    PL API returnerede {len(data)} kampe for matchweek={matchday}, season={SEASON}")
-
         events = {}
         for match in data:
             match_id = match.get("matchId") or match.get("id")
@@ -236,7 +232,6 @@ def fetch_pl_match_events(matchday):
             }
 
             # Brændte straffe via commentary
-            print(f"    Kamp: {home_name} vs {away_name}, match_id={match_id}")
             if match_id:
                 missed = fetch_pl_commentary_missed_pens(match_id, home_id, away_id)
                 events[home_name]["missedPenalties"] = missed.get(home_id, 0)
