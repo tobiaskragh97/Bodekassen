@@ -847,6 +847,23 @@ def update_cashflow(matchday, season_label, total_beløb):
 
 # ── EMAIL ─────────────────────────────────────────────────────────────────────
 
+def get_season_totals():
+    """Læser sæson-totaler per person fra bodekasse.xlsx, sorteret højeste først."""
+    if not Path(OUTPUT_FILE).exists():
+        return []
+    wb = load_workbook(OUTPUT_FILE, read_only=True)
+    ws = wb.active
+    aktuelle_labels = {f"Efterår {SEASON}", f"Forår {SEASON + 1}"}
+    totals = {}
+    for row in ws.iter_rows(min_row=2, values_only=True):
+        if row[1] in aktuelle_labels:
+            navn = row[0]
+            bøde = row[2] if row[2] else 0
+            if navn:
+                totals[navn] = totals.get(navn, 0) + bøde
+    wb.close()
+    return sorted(totals.items(), key=lambda x: x[1], reverse=True)
+
 def send_mail(runder_info, claude_summary=""):
     import smtplib
     from email.mime.text import MIMEText
@@ -869,6 +886,24 @@ def send_mail(runder_info, claude_summary=""):
                                 f"<td style='padding:7px 14px;text-align:right;color:#C00000;'><strong>{bøde} kr.</strong></td></tr>")
         tabel_linjer.append("</table><br>")
 
+    # Sæson-total tabel
+    season_totals = get_season_totals()
+    sæson_tabel = ""
+    if season_totals:
+        sæson_label = f"Efterår {SEASON}"
+        sæson_tabel = f"<h3>🏆 {sæson_label} — Sæson samlet</h3>"
+        sæson_tabel += "<table style='border-collapse:collapse;font-family:Arial;font-size:14px;'>"
+        sæson_tabel += ("<tr style='background:#1F3864;color:white;'>"
+                        "<th style='padding:8px 14px;text-align:left;'>Navn</th>"
+                        "<th style='padding:8px 14px;text-align:right;'>Total</th></tr>")
+        for i, (navn, total) in enumerate(season_totals):
+            bg = "#EBF0F8" if i % 2 == 0 else "white"
+            sæson_tabel += (f"<tr style='background:{bg};'>"
+                            f"<td style='padding:7px 14px;'><strong>{navn}</strong></td>"
+                            f"<td style='padding:7px 14px;text-align:right;color:#C00000;'>"
+                            f"<strong>{total:,.0f} kr.</strong></td></tr>".replace(",", "."))
+        sæson_tabel += "</table><br>"
+
     html = f"""
     <html><body style='font-family:Arial;color:#222;max-width:600px;'>
     <div style='background:#1F3864;padding:16px 24px;border-radius:8px;margin-bottom:20px;'>
@@ -876,6 +911,7 @@ def send_mail(runder_info, claude_summary=""):
     </div>
     {claude_summary}
     {"".join(tabel_linjer)}
+    {sæson_tabel}
     <p style='color:#888;font-size:12px;'>
       <a href='https://tobiaskragh97.github.io/Bodekassen' style='color:#1F3864;'>
         Se fuld oversigt →
