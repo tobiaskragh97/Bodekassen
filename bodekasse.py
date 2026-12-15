@@ -858,9 +858,9 @@ def get_season_totals():
     for row in ws.iter_rows(min_row=2, values_only=True):
         if row[1] in aktuelle_labels:
             navn = row[0]
-            bøde = row[2] if row[2] else 0
+            bøde = row[17] if row[17] else 0  # Kolonne 18 = Total
             if navn:
-                totals[navn] = totals.get(navn, 0) + bøde
+                totals[navn] = totals.get(navn, 0) + (float(bøde) if bøde else 0)
     wb.close()
     return sorted(totals.items(), key=lambda x: x[1], reverse=True)
 
